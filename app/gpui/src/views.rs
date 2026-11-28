@@ -588,10 +588,63 @@ pub fn day_words(ts: u64, now: chrono::DateTime<chrono::Local>) -> String {
     d.format(fmt).to_string().to_lowercase()
 }
 
+/// A message with fenced code (rich.rs `Block`): its words as they always are, and each code block as a panel of its own.
+/// Selecting works in the first words block when it starts the message; code has its copy button.
+#[allow(clippy::too_many_arguments)]
+fn fenced_body(m: &Msg, font: &'static str, size: f32, lh: f32, code_px: f32, k: f32, holes: &Holes, fx: &RowFx) -> AnyElement {
+    use crate::rich::Block;
+    let mut col = v_flex().relative().w_full().max_w_full().gap(px(6. * k));
+    let mut first_words = true;
+    for (i, b) in m.rich.blocks.iter().enumerate() {
+        match b {
+            Block::Text(r) => {
+                let part = crate::rich::slice(&m.rich, r);
+                let pick = fx.pick.as_ref().and_then(|p| { let (a, e) = (p.start.max(r.start), p.end.min(r.end)); (a < e).then(|| a - r.start..e - r.start) });
+                let st = StyledText::new(part.text.clone()).with_runs(text_runs(&part, font, fx.hi, look::paper(), pick, fx.hi.opacity(0.4)));
+                let layout = st.layout().clone();
+                let register = first_words && r.start == 0;
+                first_words = false;
+                let (texts, id) = (fx.texts.clone(), m.id.clone());
+                let links = crate::rich::links(&part);
+                let el = div().id(SharedString::from(format!("txt-{}-{}", m.id, i))).relative().child(hole(holes)).max_w_full().font_family(font).text_size(px(size)).line_height(px(lh))
+                    .child(div().relative().child(st))
+                    .child({ let layout = layout.clone(); canvas(|_, _, _| {}, move |_, _, _, _| { if register { texts.borrow_mut().insert(id.clone(), crate::select::RowText { layout: layout.clone(), bounds: layout.bounds() }); } }).absolute().top_0().left_0().size_full() });
+                col = col.child(match (&fx.act, links.is_empty()) {
+                    (Some(c), false) => el.cursor_pointer().on_click(crate::msgact::on_at(&c.me, move |this, p, window, cx| {
+                        let Some(off) = layout.index_for_position(p).ok() else { return };
+                        if let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&off)) { this.open_link(url, window, cx); }
+                    })).into_any_element(),
+                    _ => el.into_any_element(),
+                });
+            }
+            Block::Code { lang, code } => col = col.child(code_panel(&m.id, i, lang, code, code_px, k, fx)),
+        }
+    }
+    col.into_any_element()
+}
+
+/// One code block: darker than the room, a hairline round it, the code in the mono face with its line breaks and indents kept (tabs as 4 spaces),
+/// the language and a copy control in a small line on top right.
+fn code_panel(id: &str, i: usize, lang: &str, code: &str, px_: f32, k: f32, fx: &RowFx) -> AnyElement {
+    let bg: Hsla = rgb(0x0d0c12).into();
+    let shown = code.replace('\t', "    ");
+    let lh = (px_ * 1.45).round();
+    let raw = code.to_string();
+    let copy = div().id(SharedString::from(format!("code-copy-{id}-{i}"))).px(px(6. * k)).rounded(px(4.)).cursor_pointer().text_color(look::mute()).hover(|s| s.text_color(look::paper()).bg(hsla(0., 0., 1., 0.08))).child("copy");
+    let copy = match &fx.act { Some(c) => copy.on_click(crate::msgact::on(&c.me, move |this, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string(raw.clone())); this.say("Code copied", cx); })).into_any_element(), None => div().into_any_element() };
+    div().relative().w_full().max_w_full().child(sq::back(8., bg.opacity(0.94))).child(sq::front(8., None, Some((1., look::line())), None))
+        .child(v_flex().relative().w_full().px(px(10.)).py(px(8.)).gap(px(4.))
+            .child(h_flex().w_full().justify_end().gap(px(8.)).items_center().font_family(look::F_UI).text_size(px(11. * k)).line_height(px(16. * k)).text_color(look::mute())
+                .when(!lang.is_empty(), |d| d.child(div().child(lang.to_string()))).child(copy))
+            .child(div().w_full().min_h(px(lh)).font_family(look::F_MONO).text_size(px(px_)).line_height(px(lh)).text_color(look::paper()).child(shown)))
+        .into_any_element()
+}
+
 /// One message. `prev` decides whether the face and name are shown again (same person within five minutes: no).
 pub fn row(m: &Msg, prev: Option<&Msg>, (font, size, lh): (&'static str, f32, f32), holes: &Holes, star: bool, fx: &RowFx) -> AnyElement {
     let k = fx.k;
     let (size, lh) = match &fx.dens { Some(d) => (d.base, (d.base * lh / size).round()), None => (size, lh) };
+    let code_px = ((size * 0.8).clamp(12., 18.) * k).max(1.);   // code keeps one steady size: ordinary size of this density, never a tier's
     let (size, lh) = match fx.tier_px { Some(p) => (p, (p * 1.05).round()), None => (size, lh) };
     let (size, lh) = (size * k, (lh * k).round());
     let line = |inner: Div| h_flex().w_full().justify_center().child(inner.w_full().max_w(px(COLUMN)));
@@ -615,6 +668,7 @@ pub fn row(m: &Msg, prev: Option<&Msg>, (font, size, lh): (&'static str, f32, f3
         if !c.quote_gone { col = col.child(div().relative().child(hole(holes)).max_w_full().child(crate::msgact::quote(r, font, c))); }
     }
     let body: AnyElement = if let (Some(fi), Some(ctx)) = (&m.file, &fx.file) { crate::files::body(m, fi, ctx, holes) }
+        else if m.kind == "text" && m.file.is_none() && crate::rich::has_code(&m.rich) { fenced_body(m, font, size, lh, code_px, k, holes, fx) }
         else if let Some((kk, tick)) = fx.arrive {
             // the real words stay where they are (invisible, so the row keeps its size); a copy made of glyphs sits over them and resolves
             let (copy, real) = crate::arrive::compose(m.shown(), kk, tick);

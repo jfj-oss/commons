@@ -21,7 +21,7 @@ const WINDOW: f64 = 1.5;
 
 /// A message's size tier (mega.js `sizeTier`): text-only messages by length, a mention one tier more. 0 = the room's own size.
 pub fn size_tier(m: &Msg, me: &str) -> u8 {
-    if m.kind != "text" || m.deleted { return 0; }
+    if m.kind != "text" || m.deleted || crate::rich::has_code(&m.rich) { return 0; }
     let n = m.text.chars().count();
     if n == 0 { return 0; }
     let t = if n <= 4 { 3 } else if n <= 12 { 2 } else if n <= 18 { 1 } else { 0 };
@@ -343,6 +343,8 @@ mod tests {
         assert_eq!(size_tier(&mine, "Alice"), 0, "your own mention does not count");
         let mut f = m("ok"); f.kind = "file".into();
         assert_eq!(size_tier(&f, "Alice"), 0);
+        let mut c = m("```\nx\n```"); c.rich = crate::rich::parse(&c.text);
+        assert_eq!(size_tier(&c, "Alice"), 0, "a message with a code block never draws in a tier size");
         assert_eq!(tier_px(0), None);
         assert_eq!(tier_px(3), Some(72.));
     }

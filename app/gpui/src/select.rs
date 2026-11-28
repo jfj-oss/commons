@@ -313,7 +313,7 @@ impl Mega {
     }
 
     pub fn copy_message(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(m) = self.win.msgs.iter().find(|m| m.id == id) { if !m.text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(m.shown().to_string())); } }
+        if let Some(m) = self.win.msgs.iter().find(|m| m.id == id) { if !m.text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(if crate::rich::has_code(&m.rich) { m.text.clone() } else { m.shown().to_string() })); } }
     }
 
     /// Where the menu is drawn: at the click, moved in when it would run out of the list's area.

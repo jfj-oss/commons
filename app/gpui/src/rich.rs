@@ -11,7 +11,54 @@ pub enum Kind { Bold, Italic, Code, Link(String), At(bool) }
 pub struct Span { pub r: Range<usize>, pub k: Kind }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Parsed { pub text: String, pub spans: Vec<Span> }
+pub struct Parsed { pub text: String, pub spans: Vec<Span>, /** empty unless the message has a fenced code block (see `split_fences`) */ pub blocks: Vec<Block> }
+
+/// One piece of a message that holds a fenced code block: words (a range of `Parsed::text`) or a code panel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block { Text(Range<usize>), Code { lang: String, code: String } }
+
+/// One piece of raw message text: ordinary words or a fenced code block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part<'a> { Text(&'a str), Code { lang: &'a str, code: String } }
+
+/// What a line says about a fence: Some(language word, maybe empty) when it opens one (starts with three backticks, up to three spaces in).
+fn fence_open(line: &str) -> Option<&str> {
+    let l = line.trim_end_matches(['\r', '\n']);
+    let l = l.strip_prefix("   ").or_else(|| l.strip_prefix("  ")).or_else(|| l.strip_prefix(' ')).unwrap_or(l);
+    let rest = l.strip_prefix("```")?;
+    if rest.contains('`') { return None; }
+    Some(rest.split_whitespace().next().unwrap_or(""))
+}
+fn fence_close(line: &str) -> bool { let l = line.trim(); l.len() >= 3 && l.bytes().all(|b| b == b'`') }
+
+/// Cut a raw message at its ``` fences. Without a fence the answer is one Text part (or none for empty text). An unclosed fence runs to the end.
+/// Line ends are made \n in code; the words keep the text as sent, less the line end before and after a fence.
+pub fn split_fences(text: &str) -> Vec<Part<'_>> {
+    let mut parts = vec![];
+    let (mut text_from, mut pos) = (0usize, 0usize);
+    let mut open: Option<(&str, Vec<&str>)> = None;
+    for line in text.split_inclusive('\n') {
+        let start = pos; pos += line.len();
+        let bare = line.trim_end_matches(['\r', '\n']);
+        match &mut open {
+            None => if let Some(lang) = fence_open(line) {
+                let t = text[text_from..start].trim_end_matches(['\r', '\n']);
+                if !t.trim().is_empty() { parts.push(Part::Text(t)); }
+                open = Some((lang, vec![]));
+            },
+            Some((lang, lines)) => if fence_close(line) {
+                parts.push(Part::Code { lang, code: lines.join("\n") });
+                open = None; text_from = pos;
+            } else { lines.push(bare); }
+        }
+    }
+    match open {
+        Some((lang, lines)) => parts.push(Part::Code { lang, code: lines.join("\n") }),
+        None => { let t = text[text_from..].trim_end_matches(['\r', '\n']); if !t.trim().is_empty() { parts.push(Part::Text(t)); } }
+    }
+    parts
+}
+
 
 fn word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 
@@ -89,6 +136,39 @@ fn plain_part(seg: &str, out: &mut Parsed) {
 
 /// Take a message's raw text apart (app.js `fmt` without the people's names; see `mark_names`).
 pub fn parse(text: &str) -> Parsed {
+    if text.contains("```") {
+        let parts = split_fences(text);
+        if parts.iter().any(|p| matches!(p, Part::Code { .. })) {
+            let mut out = Parsed::default();
+            for p in parts {
+                match p {
+                    Part::Text(t) => {
+                        if !out.text.is_empty() { out.text.push('\n'); }
+                        let base = out.text.len();
+                        let q = parse_plain(t);
+                        out.text.push_str(&q.text);
+                        out.spans.extend(q.spans.into_iter().map(|s| Span { r: s.r.start + base..s.r.end + base, k: s.k }));
+                        out.blocks.push(Block::Text(base..out.text.len()));
+                    }
+                    Part::Code { lang, code } => out.blocks.push(Block::Code { lang: lang.to_string(), code }),
+                }
+            }
+            return out;
+        }
+    }
+    parse_plain(text)
+}
+
+/// Does this message hold a code panel?
+pub fn has_code(p: &Parsed) -> bool { p.blocks.iter().any(|b| matches!(b, Block::Code { .. })) }
+
+/// The words of one text block as a Parsed of their own (spans cut and moved to start at 0).
+pub fn slice(p: &Parsed, r: &Range<usize>) -> Parsed {
+    Parsed { text: p.text[r.clone()].to_string(), blocks: vec![],
+        spans: p.spans.iter().filter(|s| s.r.start >= r.start && s.r.end <= r.end).map(|s| Span { r: s.r.start - r.start..s.r.end - r.start, k: s.k.clone() }).collect() }
+}
+
+fn parse_plain(text: &str) -> Parsed {
     let mut out = Parsed::default();
     let mut rest = text;
     loop {
@@ -203,6 +283,42 @@ mod tests {
         let mut p = parse("`@Bob` and @Bob");
         mark_names(&mut p, &["Bob".into()], "Alice");
         assert_eq!(p.spans.iter().filter(|s| matches!(s.k, Kind::At(_))).count(), 1);
+    }
+    fn code(l: &str, c: &str) -> Part<'static> { Part::Code { lang: Box::leak(l.to_string().into_boxed_str()), code: c.to_string() } }
+    #[test]
+    fn a_fence_splits_the_message() {
+        assert_eq!(split_fences("before\n```rust\nfn a() {\n    1\n}\n```\nafter"), vec![Part::Text("before"), code("rust", "fn a() {\n    1\n}"), Part::Text("after")]);
+        assert_eq!(split_fences("```\nx\n```"), vec![code("", "x")]);
+        assert_eq!(split_fences("no fence here"), vec![Part::Text("no fence here")]);
+        assert_eq!(split_fences("a\n```\none\n```\n```py\ntwo\n```\nb"), vec![Part::Text("a"), code("", "one"), code("py", "two"), Part::Text("b")]);
+    }
+    #[test]
+    fn an_unclosed_fence_runs_to_the_end() {
+        assert_eq!(split_fences("hi\n```js\nlet a;\nlet b;"), vec![Part::Text("hi"), code("js", "let a;\nlet b;")]);
+        assert_eq!(split_fences("```"), vec![code("", "")]);
+    }
+    #[test]
+    fn backticks_inside_a_line_are_not_a_fence() {
+        assert_eq!(split_fences("use ``` to fence code"), vec![Part::Text("use ``` to fence code")]);
+        assert_eq!(split_fences("```not a fence``` really"), vec![Part::Text("```not a fence``` really")]);
+        assert_eq!(split_fences("x ```\ny"), vec![Part::Text("x ```\ny")]);
+        assert!(!has_code(&parse("a ``` b")));
+    }
+    #[test]
+    fn crlf_and_empty_blocks() {
+        assert_eq!(split_fences("a\r\n```c\r\nint x;\r\n\tint y;\r\n```\r\nb"), vec![Part::Text("a"), code("c", "int x;\n\tint y;"), Part::Text("b")]);
+        assert_eq!(split_fences("a\n```\n```\nb"), vec![Part::Text("a"), code("", ""), Part::Text("b")]);
+        assert_eq!(split_fences("```\n\n\n```"), vec![code("", "\n")]);
+    }
+    #[test]
+    fn a_fenced_message_parses_in_blocks() {
+        let p = parse("say **hi**\n```rust\nlet a = 1;\n```\nand `bye`");
+        assert_eq!(p.text, "say hi\nand bye");
+        assert_eq!(p.blocks, vec![Block::Text(0..6), Block::Code { lang: "rust".into(), code: "let a = 1;".into() }, Block::Text(7..14)]);
+        assert_eq!(kinds(&p), vec![("hi".into(), Kind::Bold), ("bye".into(), Kind::Code)]);
+        let q = slice(&p, &(7..14));
+        assert_eq!(q.text, "and bye"); assert_eq!(kinds(&q), vec![("bye".into(), Kind::Code)]);
+        assert!(has_code(&p)); assert!(parse("plain").blocks.is_empty());
     }
     #[test]
     fn multibyte_text_keeps_its_ranges() {
