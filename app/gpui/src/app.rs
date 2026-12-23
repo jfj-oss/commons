@@ -303,7 +303,7 @@ impl Mega {
                         let first = if let Some(l) = this.pending_link.take() { this.ob.link.update(cx, |i, cx| i.set_value(l, window, cx)); this.ob_read_link(window, cx); crate::onboard::Boot::Create } else { crate::onboard::Boot::Invite };
                         this.ob_show(first, window, cx);
                     }
-                    if this.screen == Screen::Locked { if let Some(p) = this.auto.pass.take() { this.unlock_with(p, window, cx); } }
+                    if this.screen == Screen::Locked { if let Some(p) = this.auto.pass.take().or_else(|| crate::core::remembered(&this.core.dir)) { this.unlock_with(p, window, cx); } }
                 }
                 Err(e) => this.error = Some(e.into()),
             }

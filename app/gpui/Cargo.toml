@@ -8,7 +8,7 @@ description = "mega desktop on GPUI (spike; not part of any release)"
 [features]
 default = ["calls"]
 # Calls inside the app. Off, the rest of the app builds without libwebrtc.
-calls = ["dep:livekit", "dep:libwebrtc", "dep:webrtc-sys", "dep:tokio", "dep:parking_lot", "dep:getrandom", "dep:serde", "dep:log", "dep:zbus", "dep:libc", "dep:zune-jpeg"]
+calls = ["dep:livekit", "dep:libwebrtc", "dep:webrtc-sys", "dep:tokio", "dep:parking_lot", "dep:getrandom", "dep:serde", "dep:log", "dep:zbus", "dep:libc", "dep:zune-jpeg", "dep:tokio-rustls", "dep:rustls-native-certs"]
 
 [[bin]]
 name = "mega-gpui"
@@ -36,6 +36,9 @@ libwebrtc = { version = "=0.4.1", optional = true }
 webrtc-sys = { version = "=0.3.54", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std"], optional = true }
 base64 = "0.22"
+# TURN over TLS with the system's certificates (calls/ice.rs): the versions livekit's signalling already builds
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 parking_lot = { version = "0.12", optional = true }
 getrandom = { version = "0.2", optional = true }
 # remote video drawn as images on Linux (videobench.rs now, calls/video.rs later): the versions GPUI already uses

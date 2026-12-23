@@ -449,6 +449,16 @@ async fn realize_mic(slot: Arc<tokio::sync::Mutex<MicSlot>>, mode: AudioMode, wi
         s.realized.processing = w.processing;
     }
 
+    // playout lives on the same device module as capture, so it is opened even when joining muted
+    if matches!(mode, AudioMode::Platform) && s.platform.is_none() {
+        let p = adms(livekit::PlatformAudio::new).await?.map_err(|e| format!("microphone: {e}"))?;
+        // apply the remembered devices before the first publish; an id that is gone falls back to the default
+        let devs = device_lists(&p).await.unwrap_or_default();
+        if let Some(id) = audio::resolve(&devs.out, w.out_id.as_deref(), w.out_name.as_deref()) { let (p2, id) = (p.clone(), audio::playout_id(&id)); let _ = adms(move || p2.set_playout_device(&id)).await; }
+        if let Some(id) = audio::resolve(&devs.mic, w.mic_id.as_deref(), w.mic_name.as_deref()) { let (p2, id) = (p.clone(), audio::recording_id(&id)); let _ = adms(move || p2.set_recording_device(&id)).await; }
+        s.platform = Some(p);
+    }
+
     if !w.on {
         if let Some(p) = &s.publication { p.mute(); }
         if let Some(p) = &s.platform { let p = p.clone(); let _ = adms(move || p.stop_recording()).await; }
@@ -467,14 +477,6 @@ async fn realize_mic(slot: Arc<tokio::sync::Mutex<MicSlot>>, mode: AudioMode, wi
             (Some(src), None)
         }
         AudioMode::Platform => {
-            if s.platform.is_none() {
-                let p = adms(livekit::PlatformAudio::new).await?.map_err(|e| format!("microphone: {e}"))?;
-                // apply the remembered devices before the first publish; an id that is gone falls back to the default
-                let devs = device_lists(&p).await.unwrap_or_default();
-                if let Some(id) = audio::resolve(&devs.out, w.out_id.as_deref(), w.out_name.as_deref()) { let (p2, id) = (p.clone(), audio::playout_id(&id)); let _ = adms(move || p2.set_playout_device(&id)).await; }
-                if let Some(id) = audio::resolve(&devs.mic, w.mic_id.as_deref(), w.mic_name.as_deref()) { let (p2, id) = (p.clone(), audio::recording_id(&id)); let _ = adms(move || p2.set_recording_device(&id)).await; }
-                s.platform = Some(p);
-            }
             let p = s.platform.as_ref().unwrap();
             (None, Some(p.rtc_source()))
         }
