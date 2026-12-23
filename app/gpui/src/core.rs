@@ -47,9 +47,36 @@ pub fn friendly_error(e: &str) -> String {
     if e.contains("already open in another") { BUSY_TEXT.to_string() } else { e.to_string() }
 }
 
+/// The passphrase of the last unlock, kept readable by this user only, so the app opens without asking.
+const REMEMBERED: &str = "gpui-remember";
+pub fn remembered(dir: &std::path::Path) -> Option<String> { std::fs::read_to_string(dir.join(REMEMBERED)).ok().filter(|p| !p.is_empty()) }
+fn forget(dir: &std::path::Path) { let _ = std::fs::remove_file(dir.join(REMEMBERED)); }
+fn remember(dir: &std::path::Path, pass: &str) {
+    use std::io::Write;
+    forget(dir);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    if let Err(e) = o.open(dir.join(REMEMBERED)).and_then(|mut f| f.write_all(pass.as_bytes())) { eprintln!("could not remember the passphrase: {e}"); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remembered_passphrase_is_private_and_can_be_forgotten() {
+        let d = std::env::temp_dir().join(format!("mega-remember-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        remember(&d, "first one");
+        remember(&d, "correct horse");
+        assert_eq!(remembered(&d).as_deref(), Some("correct horse"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(d.join(REMEMBERED)).unwrap().permissions()) & 0o777, 0o600);
+        forget(&d);
+        assert_eq!(remembered(&d), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn busy_when_lock_held_and_never_creates() {
         let d = std::env::temp_dir().join(format!("mega-busy-{}", std::process::id()));
@@ -122,7 +149,17 @@ impl Core {
         std::thread::Builder::new().name("mega-look".into()).spawn(move || { while let Ok(job) = rx.recv() { job(&worker); } }).expect("thread");
         Arc::new(Core { app, dir, inbox, notifier, looks: std::sync::Mutex::new(tx) })
     }
-    pub fn call(&self, method: &str, args: Value) -> Result<Value, String> { self.app.call(method, args) }
+    pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+        let pass = args["passphrase"].as_str().map(str::to_owned);
+        let r = self.app.call(method, args);
+        match &r {
+            Ok(_) if method == "lock" => forget(&self.dir),
+            Ok(_) => if let Some(p) = pass { remember(&self.dir, &p) },
+            Err(e) if method == "unlock" && e == "Wrong passphrase." => forget(&self.dir),
+            Err(_) => {}
+        }
+        r
+    }
     /// Run `f` on the look thread and hand back what it made.
     pub fn look<T: Send + 'static>(&self, f: impl FnOnce(&App) -> T + Send + 'static) -> futures::channel::oneshot::Receiver<T> {
         let (tx, rx) = futures::channel::oneshot::channel();

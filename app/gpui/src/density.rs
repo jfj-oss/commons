@@ -39,7 +39,7 @@ pub fn of(level: f32, raster: bool) -> Option<Dens> {
     Some(Dens { base: (r[0] * k).round(), tier: [(r[1] * k).round(), (r[2] * k).round(), (r[3] * k).round()], gap: r[4], pad: r[5] })
 }
 
-pub struct DensUi { pub open: bool, pub slider: Entity<SliderState>, pub _sub: Subscription, pub hits: crate::calldock::Hits }
+pub struct DensUi { pub open: bool, /** when a click outside closed the menu (a click on the density button itself then does not reopen it) */ pub closed_at: Option<std::time::Instant>, pub slider: Entity<SliderState>, pub _sub: Subscription, pub hits: crate::calldock::Hits }
 impl DensUi {
     pub fn new(window: &mut Window, cx: &mut Context<Mega>) -> DensUi {
         let slider = cx.new(|_| SliderState::new().min(-2.).max(2.).step(0.5).default_value(0.));
@@ -51,7 +51,7 @@ impl DensUi {
                 this.set_density(n, cx);
             }
         });
-        DensUi { open: false, slider, _sub: sub, hits: Default::default() }
+        DensUi { open: false, closed_at: None, slider, _sub: sub, hits: Default::default() }
     }
 }
 
@@ -66,6 +66,8 @@ impl Mega {
         cx.notify();
     }
     pub fn dens_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // the click that closed the menu from outside was on this button: leave it closed instead of opening it again
+        if !self.dens.open && self.dens.closed_at.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) { cx.notify(); return; }
         self.dens.open = !self.dens.open;
         if self.dens.open { let n = self.density_now(); self.dens.slider.update(cx, |s, cx| s.set_value(n, window, cx)); }
         cx.notify();
@@ -77,7 +79,9 @@ impl Mega {
         let all = self.prefs.dens_all;
         let hits = self.dens.hits.clone();
         let room = if all { "every room".to_string() } else { self.gid.as_deref().and_then(|g| self.channel(g)).map(|(_, ch)| ch.name.clone()).unwrap_or_else(|| "this room".into()) };
-        Some(div().id("dens-pop").absolute().top(px(64.)).right(px(24.)).w(px(280.)).occlude().child(sq::back(16., rgb(0x14131a))).child(sq::front(16., None, Some((1., look::line())), None))
+        Some(div().id("dens-pop").absolute().top(px(64.)).right(px(24.)).w(px(280.)).occlude()
+            // 2026-11-28: a click anywhere outside closes it (the density button lives in the + menu, gone once that closes)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.dens.open = false; this.dens.closed_at = Some(std::time::Instant::now()); cx.notify(); })).child(sq::back(16., rgb(0x14131a))).child(sq::front(16., None, Some((1., look::line())), None))
             .child(v_flex().relative().w_full().gap(px(10.)).p(px(16.)).font_family(look::F_UI).text_size(px(13.))
                 .child(h_flex().justify_between().child(div().font_family(look::F_NAME).text_size(px(12.)).text_color(look::mute()).child("density")).child(div().id("dens-for").font_family(look::F_NAME).text_size(px(12.)).text_color(look::mute()).child(room)))
                 .child(div().relative().child(Slider::new(&self.dens.slider).horizontal()).child(hits.track("dens-slider")))

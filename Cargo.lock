@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "commons-app"
-version = "0.3.19"
+version = "0.3.20"
 dependencies = [
  "commons-core",
  "reqwest 0.13.5",
@@ -6103,11 +6103,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "parking_lot",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "smallvec",
  "tar",
  "tokio",
+ "tokio-rustls",
  "ttf-parser",
  "ureq",
  "wayland-client",

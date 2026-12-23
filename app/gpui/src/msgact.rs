@@ -42,6 +42,8 @@ pub struct MsgUi {
     /// The names of the room's people, asked for every few seconds while the room is open.
     pub names_at: Option<std::time::Instant>,
     pub names_cid: String,
+    /// Step posts the reader clicked open (views.rs `steps_fold`): those show their steps, every other one stays folded.
+    pub steps_open: std::collections::HashSet<String>,
     /// The composer's + menu (file, emoji, voice clip) is open.
     pub plus: bool,
     /// The room header's + pill (draw, search, people, invite, manage, colours ...) is open.
@@ -231,6 +233,24 @@ impl Mega {
         self.limit += 200;
         self.win.hash.clear();
         self.tick(window, cx);
+    }
+
+    /// A step post clicked: its steps open, and a click on the hide line closes them again. The row's height changes a lot, so the
+    /// list has to measure it again and the message's remembered height is dropped (as app.rs and files.rs do when a message changes).
+    pub fn msg_steps(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_string();
+        if self.msg.steps_open.contains(&id) { self.msg.steps_open.remove(&id); } else { self.msg.steps_open.insert(id.clone()); }
+        self.reading.full.remove(&id); self.reading.scaled.remove(&id);
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    /// A bot's action chip was clicked: its text goes into the composer and out through the same path Enter takes (app.rs `send`).
+    /// A reply or an edit that was pending is let go first, so a button sends its own words instead of answering or rewriting.
+    pub fn msg_send(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.msg.edit = None; self.msg.reply = None;
+        self.composer.update(cx, |c, cx| c.set_value(text, window, cx));
+        self.send(window, cx);
     }
 
     /// How lit a message still is (1 down to 0 over `FLASH` seconds).
