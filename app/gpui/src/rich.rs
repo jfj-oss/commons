@@ -59,6 +59,91 @@ pub fn split_fences(text: &str) -> Vec<Part<'_>> {
     parts
 }
 
+/// A step post's first line (its steps hang under it) and the start of a bot's last line (its buttons). Both are marks, not words:
+/// the room folds the steps to one line and hangs a chip per button (views.rs), so `parse` leaves both lines out.
+pub const STEPS_MARK: &str = "[steps]";
+pub const ACTIONS_MARK: &str = "[actions] ";
+const ACTIONS_HEAD: &str = "[actions]"; // the marker without its space: a last line that is only that still loses itself
+
+/// How many steps a step post holds and its last one: Some only when its first line is the steps marker. A step is a tool line inside
+/// one of its code blocks — one that does not start with ⎿ (that is the answer of the step before it), and a `diff` block's lines
+/// are not steps at all (they are one step's patch). The last step is cut short: the fold line has one line's room.
+pub fn steps_summary(text: &str) -> Option<(usize, String)> {
+    let first = text.split('\n').next().unwrap_or("").trim_end(); // trim_end: a message may come with CRLF line ends
+    if first != STEPS_MARK { return None }
+    let (mut n, mut last) = (0usize, String::new());
+    for p in split_fences(text) {
+        let (lang, code) = match p { Part::Code { lang, code } => (lang, code), _ => continue };
+        if lang == "diff" { continue }
+        for line in code.split('\n') {
+            let step = line.trim();
+            if step.is_empty() || step.starts_with("⎿") { continue }
+            n += 1; last = clip(step);
+        }
+    }
+    Some((n, last))
+}
+
+/// A long last step cut to 70 characters, saying so with an ellipsis.
+fn clip(s: &str) -> String { if s.chars().count() <= 70 { s.to_string() } else { format!("{}…", s.chars().take(70).collect::<String>()) } }
+
+/// A message's buttons: when its last line starts with the actions marker that line is not words — the `String` is the message without
+/// it, and the list is (label, the text a click sends). A label may hold spaces; the text keeps every `=` after its first one; an
+/// empty list is fine (the line still goes away), as is a piece without `=` (it gets no chip).
+pub fn split_actions(text: &str) -> (String, Vec<(String, String)>) {
+    let body = text.trim_end();
+    let cut = body.rfind('\n').map(|i| i + 1).unwrap_or(0usize);
+    let line = body[cut..].trim_end();
+    if !line.starts_with(ACTIONS_MARK) && line != ACTIONS_HEAD { return (text.to_string(), vec![]) }
+    let mut out: Vec<(String, String)> = vec![];
+    for it in line[ACTIONS_HEAD.len()..].split('|') {
+        let eq = it.find('=');
+        if eq.is_none() { continue }
+        let (label, send) = (it[..eq.unwrap()].trim(), it[eq.unwrap() + 1..].trim());
+        if label.is_empty() { continue }
+        out.push((label.to_string(), send.to_string()));
+    }
+    (body[..cut].trim_end().to_string(), out)
+}
+
+/// A checklist line as it is drawn: `- [ ] thing` with an empty box, `- [x] thing` and `- [X] thing` with a ticked one. Nothing else
+/// is a box (`- []` and `- [ ]thing` stay as typed). Display only: `Msg::text` keeps the dashes, and a message with boxes copies as
+/// sent (`has_marks`, see select.rs `copy_message`).
+pub fn checklist_display(line: &str) -> Option<String> {
+    let l = line.trim_end();
+    let (glyph, rest) = match (l.strip_prefix("- [ ]"), l.strip_prefix("- [x]").or_else(|| l.strip_prefix("- [X]"))) {
+        (Some(r), _) => ('☐', r),
+        (None, Some(r)) => ('☑', r),
+        _ => return None,
+    };
+    if !rest.is_empty() && !rest.starts_with(" ") { return None }
+    let words = rest.trim_start();
+    Some(if words.is_empty() { glyph.to_string() } else { format!("{glyph} {words}") })
+}
+
+/// The words without the two marks: a step post's first line, a bot's last line (see `steps_summary`, `split_actions`).
+fn marks(text: &str) -> String {
+    let t = split_actions(text).0;
+    if steps_summary(&t).is_none() { return t }
+    t[t.find('\n').map(|i| i + 1).unwrap_or(t.len())..].trim_start_matches('\n').to_string()
+}
+
+/// Checklist boxes swapped into the words as they are drawn (see `checklist_display`); other lines keep their own line end.
+fn boxes(text: &str) -> String {
+    if !text.contains("- [") { return text.to_string() }
+    let mut out = String::new();
+    for l in text.split_inclusive('\n') {
+        let end = &l[l.trim_end().len()..];
+        match checklist_display(l) { None => out.push_str(l), Some(drawn) => { out.push_str(&drawn); out.push_str(end) } }
+    }
+    out
+}
+
+/// Sent with marks this room draws differently (a steps line, an actions line, a checklist box): selecting and copying gives such a
+/// message back as sent, where a message with only `**` and backticks still copies what is shown (select.rs `copy_message`).
+pub fn has_marks(text: &str) -> bool {
+    steps_summary(text).is_some() || !split_actions(text).1.is_empty() || text.split('\n').any(|l| checklist_display(l).is_some())
+}
 
 fn word(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 
@@ -135,9 +220,10 @@ fn plain_part(seg: &str, out: &mut Parsed) {
 }
 
 /// Take a message's raw text apart (app.js `fmt` without the people's names; see `mark_names`).
-pub fn parse(text: &str) -> Parsed {
+pub fn parse(input: &str) -> Parsed {
+    let text = marks(input); // the steps line and the actions line are drawn as their own parts, not as words
     if text.contains("```") {
-        let parts = split_fences(text);
+        let parts = split_fences(&text);
         if parts.iter().any(|p| matches!(p, Part::Code { .. })) {
             let mut out = Parsed::default();
             for p in parts {
@@ -156,7 +242,7 @@ pub fn parse(text: &str) -> Parsed {
             return out;
         }
     }
-    parse_plain(text)
+    parse_plain(&text)
 }
 
 /// Does this message hold a code panel?
@@ -170,7 +256,8 @@ pub fn slice(p: &Parsed, r: &Range<usize>) -> Parsed {
 
 fn parse_plain(text: &str) -> Parsed {
     let mut out = Parsed::default();
-    let mut rest = text;
+    let boxed = boxes(text); // checklist boxes are drawn as ☐ and ☑ (see `checklist_display`), the code panels are left alone
+    let mut rest = &boxed[..];
     loop {
         // the next `code`: a backtick, one or more characters that are not a backtick or a newline, a backtick
         let mut found = None;
@@ -325,5 +412,67 @@ mod tests {
         let p = parse("héllo **wörld** ✓ `ç`");
         assert_eq!(p.text, "héllo wörld ✓ ç");
         assert_eq!(kinds(&p), vec![("wörld".into(), Kind::Bold), ("ç".into(), Kind::Code)]);
+    }
+    #[test]
+    fn steps_count_only_the_tool_lines() {
+        let m = "[steps]\nlook\n```bash\nBash(ls ~/Games)\n⎿ Games\nBash(git status)\n```\n```diff\n+let a = 1;\n-let b = 2;\n```\n```sh\nBash(cargo build)\n```\n";
+        assert_eq!(steps_summary(&m), Some((3usize, "Bash(cargo build)".into())));
+        assert_eq!(steps_summary("[steps]\nno code at all"), Some((0usize, "".into())));
+    }
+    #[test]
+    fn the_steps_marker_only_counts_as_the_first_line() {
+        assert_eq!(steps_summary("hi\n[steps]\n```x\nBash(a)\n```"), None);
+        assert_eq!(steps_summary("[steps] extra\nBash(a)"), None);
+        assert_eq!(steps_summary("[steps]\r\n```bash\r\nBash(a)\r\n⎿ ok\r\n```\r\ntext"), Some((1usize, "Bash(a)".into())));
+        let long = steps_summary(&format!("[steps]\n```sh\n{}\n```", format!("Bash({})", "x".repeat(80)))).unwrap();
+        assert_eq!(long.0, 1usize); assert_eq!(long.1.chars().count(), 71); assert!(long.1.ends_with("…"));
+    }
+    #[test]
+    fn actions_split_off_the_last_line() {
+        let (w, a) = split_actions("note\n[actions] Stop=@Oracle stop | Status=status | Queue=/queue");
+        assert_eq!(w, "note");
+        assert_eq!(a, vec![("Stop".into(), "@Oracle stop".into()), ("Status".into(), "status".into()), ("Queue".into(), "/queue".into())]);
+    }
+    #[test]
+    fn a_label_holds_spaces_and_the_text_holds_the_rest_of_its_equals() {
+        let (w, a) = split_actions("[actions] All done=@Oracle finish | Queue=/queue --set a=b");
+        assert!(w.is_empty());
+        assert_eq!(a, vec![("All done".into(), "@Oracle finish".into()), ("Queue".into(), "/queue --set a=b".into())]);
+    }
+    #[test]
+    fn an_empty_action_list_still_loses_its_line() {
+        let (w, a) = split_actions("just words\n[actions] ");
+        assert_eq!(w, "just words"); assert!(a.is_empty());
+        let (w2, a2) = split_actions("note\r\n[actions] Go=a=b | Stop=@Oracle stop\r\n");
+        assert_eq!(w2, "note"); assert_eq!(a2.len(), 2);
+    }
+    #[test]
+    fn actions_are_only_the_last_line() {
+        let (w, a) = split_actions("[actions] a=b\nthen text");
+        assert_eq!(w, "[actions] a=b\nthen text"); assert!(a.is_empty());
+    }
+    #[test]
+    fn checklist_boxes_are_swapped_in_display() {
+        assert_eq!(checklist_display("- [ ] write the tests").as_deref().unwrap_or(""), "☐ write the tests");
+        assert_eq!(checklist_display("- [x] done").as_deref().unwrap_or(""), "☑ done");
+        assert_eq!(checklist_display("- [X] DONE").as_deref().unwrap_or(""), "☑ DONE");
+        assert_eq!(checklist_display("- [ ] CRLF\r\n").as_deref().unwrap_or(""), "☐ CRLF");
+        assert_eq!(checklist_display("- [] nope").as_deref().unwrap_or("x"), "x");
+        assert_eq!(checklist_display("- [ ]nope").as_deref().unwrap_or("x"), "x");
+        assert_eq!(checklist_display("  - [ ] indented").as_deref().unwrap_or("x"), "x");
+    }
+    #[test]
+    fn a_boxed_line_shows_a_box_and_copies_raw() {
+        let p = parse("- [ ] one\n- [x] two");
+        assert_eq!(p.text, "☐ one\n☑ two");
+        assert!(has_marks("- [ ] one"));
+        assert!(!has_marks("plain **words** and `code`"));
+    }
+    #[test]
+    fn the_two_markers_are_not_words() {
+        let p = parse("[steps]\nlook\n```bash\nBash(a)\n```\n");
+        assert_eq!(p.text, "look"); assert!(has_code(&p)); assert!(p.spans.is_empty());
+        assert_eq!(parse("ship it\n[actions] Stop=@Oracle stop | Status=status").text, "ship it");
+        assert!(has_marks("[steps]\nx")); assert!(has_marks("[actions] a=b"));
     }
 }

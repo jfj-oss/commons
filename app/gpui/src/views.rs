@@ -177,7 +177,8 @@ impl Mega {
                 crate::msgact::ActCtx { me, hits: self.files.hits.clone(), can_edit: m.mine && m.kind == "text" && !m.deleted, can_delete: (m.mine || self.is_admin_here()) && !m.deleted, flash: self.flash_of(&m.id, now), mention: !m.mine && !m.deleted && (crate::arrive::mentions(&m.text, me_name) || src.is_some_and(|x| x.mine)),
                     quote_gone: src.is_some_and(|x| x.deleted), older: ix == 0 && self.win.more, hi: rgb(self.room_duo(self.gid.as_deref().unwrap_or("")).hi).into() }
             }),
-            fringe
+            fringe,
+            steps_open: self.msg.steps_open.contains(&m.id)
         };
         let el = row(m, prev, self.chat_font(), &self.holes, star, &fx);
         // The box is at least the row's full-size height (so the list does not move under the reader) but never less than the row
@@ -479,7 +480,7 @@ impl Mega {
 
 /// What is happening to one message right now (arrive.rs): its size tier, its glyph copy while it arrives, reactions flying to it.
 /// `k` is the reading zone's scale (reading.rs; 1 = whole), `day` the day line above it, `new` the "N new" line above it.
-pub struct RowFx { pub dens: Option<crate::density::Dens>, pub tier_px: Option<f32>, pub arrive: Option<(f64, u64)>, pub hi: Hsla, pub flights: Vec<crate::arrive::Flight>, pub now: f64, pub k: f32, pub day: Option<String>, pub new: Option<usize>, /** the selected part of the text, and where to keep its painted layout (select.rs) */ pub pick: Option<std::ops::Range<usize>>, pub texts: crate::select::Texts, /** the file of this message, if it has one (files.rs) */ pub file: Option<crate::files::FileCtx>, /** the tools, chips and quote of this message (msgact.rs) */ pub act: Option<crate::msgact::ActCtx>, /** the colour fringe on rows near the top of the room: 1 at the top, 0 from a third of the way down */ pub fringe: f32 }
+pub struct RowFx { pub dens: Option<crate::density::Dens>, pub tier_px: Option<f32>, pub arrive: Option<(f64, u64)>, pub hi: Hsla, pub flights: Vec<crate::arrive::Flight>, pub now: f64, pub k: f32, pub day: Option<String>, pub new: Option<usize>, /** the selected part of the text, and where to keep its painted layout (select.rs) */ pub pick: Option<std::ops::Range<usize>>, pub texts: crate::select::Texts, /** the file of this message, if it has one (files.rs) */ pub file: Option<crate::files::FileCtx>, /** the tools, chips and quote of this message (msgact.rs) */ pub act: Option<crate::msgact::ActCtx>, /** the colour fringe on rows near the top of the room: 1 at the top, 0 from a third of the way down */ pub fringe: f32, /** this step post is one the reader clicked open: its steps are shown, not folded (msgact.rs `msg_steps`) */ pub steps_open: bool }
 
 /// The chatbox colours in settings: the stored value and what the tooltip calls it. Dark and deep, so the words stay light on them.
 const BOX_COLOURS: [(&str, &str); 9] = [("default", "Default"), ("room", "The room's colour"), ("#1c2a4a", "Navy"), ("#3a1f4d", "Plum"), ("#1f3a2c", "Forest"), ("#4a1c24", "Wine"), ("#2b3036", "Slate"), ("#4a3518", "Amber"), ("#0f3d3e", "Teal")];
@@ -629,6 +630,7 @@ fn code_panel(id: &str, i: usize, lang: &str, code: &str, px_: f32, k: f32, fx: 
     let bg: Hsla = rgb(0x0d0c12).into();
     let shown = code.replace('\t', "    ");
     let lh = (px_ * 1.45).round();
+    let runs = code_runs(&shown, lang, look::paper());
     let raw = code.to_string();
     let copy = div().id(SharedString::from(format!("code-copy-{id}-{i}"))).px(px(6. * k)).rounded(px(4.)).cursor_pointer().text_color(look::mute()).hover(|s| s.text_color(look::paper()).bg(hsla(0., 0., 1., 0.08))).child("copy");
     let copy = match &fx.act { Some(c) => copy.on_click(crate::msgact::on(&c.me, move |this, _, cx| { cx.write_to_clipboard(ClipboardItem::new_string(raw.clone())); this.say("Code copied", cx); })).into_any_element(), None => div().into_any_element() };
@@ -636,8 +638,57 @@ fn code_panel(id: &str, i: usize, lang: &str, code: &str, px_: f32, k: f32, fx: 
         .child(v_flex().relative().w_full().px(px(10.)).py(px(8.)).gap(px(4.))
             .child(h_flex().w_full().justify_end().gap(px(8.)).items_center().font_family(look::F_UI).text_size(px(11. * k)).line_height(px(16. * k)).text_color(look::mute())
                 .when(!lang.is_empty(), |d| d.child(div().child(lang.to_string()))).child(copy))
-            .child(div().w_full().min_h(px(lh)).font_family(look::F_MONO).text_size(px(px_)).line_height(px(lh)).text_color(look::paper()).child(shown)))
+            .child(div().w_full().min_h(px(lh)).font_family(look::F_MONO).text_size(px(px_)).line_height(px(lh)).text_color(look::paper())
+                .child(StyledText::new(shown).with_runs(runs))))
         .into_any_element()
+}
+
+/// The colour of a code line: in a `diff` block an added line goes green and a removed one red, the patch's own colours; everything else the code's.
+fn line_ink(lang: &str, line: &str, ink: Hsla) -> Hsla {
+    if lang != "diff" { return ink; }
+    if line.starts_with("+") { return hsla(0.36, 0.55, 0.62, 1.); }
+    if line.starts_with("-") { return hsla(0., 0.6, 0.66, 1.); }
+    ink
+}
+
+/// The runs of a code block: one per line, so a `diff` block can colour its added and removed lines apart (`line_ink`). The line break after
+/// each line is part of that line's run, so the block's text stays whole (only its colours change).
+fn code_runs(shown: &str, lang: &str, ink: Hsla) -> Vec<TextRun> {
+    let lines: Vec<&str> = shown.split('\n').collect();
+    let mut out: Vec<TextRun> = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        out.push(TextRun { len: line.len() + if i + 1 < lines.len() { 1 } else { 0 }, font: font(look::F_MONO), color: line_ink(lang, line, ink), background_color: None, underline: None, strikethrough: None });
+    }
+    out
+}
+
+/// A step post folded to one small line: how many steps it ran and the tool line it stopped on (rich.rs `steps_summary`). Pointed at, it opens (msgact.rs `msg_steps`).
+fn steps_fold(m: &Msg, k: f32, holes: &Holes, fx: &RowFx) -> AnyElement {
+    let (n, last) = match crate::rich::steps_summary(&m.text) { Some(v) => v, _ => (0usize, "".to_string()) };
+    let (id, key) = (m.id.clone(), format!("steps-{}", m.id));
+    let line = div().id(SharedString::from(key.clone())).relative().flex().items_center().gap(px(4. * k)).cursor_pointer()
+        .child(hole(holes))
+        .font_family(look::F_MONO).text_size(px(12. * k)).line_height(px(16. * k)).text_color(look::mute())
+        .hover(|s| s.text_color(look::paper()))
+        .child(div().child(format!("▸ {n} steps · {last}")));
+    match &fx.act {
+        Some(c) => line.child(c.hits.track(key)).on_click(crate::msgact::on(&c.me, move |this, _, cx| this.msg_steps(&id, cx))).into_any_element(),
+        None => line.into_any_element(),
+    }
+}
+
+/// The line above an opened step post: pointed at, it folds the steps back to one line (msgact.rs `msg_steps`).
+fn steps_hide(m: &Msg, k: f32, holes: &Holes, fx: &RowFx) -> AnyElement {
+    let (id, key) = (m.id.clone(), format!("steps-hide-{}", m.id));
+    let line = div().id(SharedString::from(key.clone())).relative().flex().items_center().gap(px(4. * k)).cursor_pointer()
+        .child(hole(holes))
+        .font_family(look::F_UI).text_size(px(12. * k)).line_height(px(16. * k)).text_color(look::mute())
+        .hover(|s| s.text_color(look::paper()))
+        .child(div().child("▾ hide steps"));
+    match &fx.act {
+        Some(c) => line.child(c.hits.track(key)).on_click(crate::msgact::on(&c.me, move |this, _, cx| this.msg_steps(&id, cx))).into_any_element(),
+        None => line.into_any_element(),
+    }
 }
 
 /// One message. `prev` decides whether the face and name are shown again (same person within five minutes: no).
@@ -667,7 +718,13 @@ pub fn row(m: &Msg, prev: Option<&Msg>, (font, size, lh): (&'static str, f32, f3
     if let (Some(r), Some(c)) = (&m.reply, &fx.act) {
         if !c.quote_gone { col = col.child(div().relative().child(hole(holes)).max_w_full().child(crate::msgact::quote(r, font, c))); }
     }
-    let body: AnyElement = if let (Some(fi), Some(ctx)) = (&m.file, &fx.file) { crate::files::body(m, fi, ctx, holes) }
+    // A step post (rich.rs `steps_summary`) is one line until the reader opens it; a bot's last line can be buttons
+    // (rich.rs `split_actions`), whose words are shown as chips under the message instead of as words.
+    let steps = if m.kind == "text" && m.text.starts_with(crate::rich::STEPS_MARK) { crate::rich::steps_summary(&m.text) } else { None };
+    let actions: Vec<(String, String)> = if m.text.contains(crate::rich::ACTIONS_MARK) { crate::rich::split_actions(&m.text).1 } else { vec![] };
+    let (steps_folded, steps_open) = (steps.is_some() && !fx.steps_open, steps.is_some() && fx.steps_open);
+    let body: AnyElement = if steps_folded { steps_fold(m, k, holes, fx) }
+        else if let (Some(fi), Some(ctx)) = (&m.file, &fx.file) { crate::files::body(m, fi, ctx, holes) }
         else if m.kind == "text" && m.file.is_none() && crate::rich::has_code(&m.rich) { fenced_body(m, font, size, lh, code_px, k, holes, fx) }
         else if let Some((kk, tick)) = fx.arrive {
             // the real words stay where they are (invisible, so the row keeps its size); a copy made of glyphs sits over them and resolves
@@ -708,6 +765,7 @@ pub fn row(m: &Msg, prev: Option<&Msg>, (font, size, lh): (&'static str, f32, f3
             }
         }
         else { div().relative().child(hole(holes)).max_w_full().font_family(font).text_size(px(size)).line_height(px(lh)).child(m.text.clone()).into_any_element() };
+    if steps_open { col = col.child(steps_hide(m, k, holes, fx)); }
     col = col.child(body);
     let mut foot = h_flex().relative().gap_1().flex_wrap();
     let landing = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -728,7 +786,19 @@ pub fn row(m: &Msg, prev: Option<&Msg>, (font, size, lh): (&'static str, f32, f3
     if m.mine && (m.status == "pending" || m.status == "failed") { foot = foot.child(div().text_color(look::mute()).text_size(px(11. * k)).child(m.status.clone())); }
     // a continuation row has no name line to carry the double check: it sits in the small print
     if !m.read_by.is_empty() && !head { foot = foot.child(div().flex().items_center().h(px(14.)).child(seen_mark(m, k))); }
-    let has_foot = !m.reactions.is_empty() || m.edited || (!m.read_by.is_empty() && !head) || (m.mine && (m.status == "pending" || m.status == "failed"));
+    // the bot's buttons: a small chip per action, the words it would send in its tooltip; clicking one sends them as my own new message
+    for (label, send) in &actions {
+        let (label, send) = (label.clone(), send.clone());
+        let key = format!("act-{}-{}", m.id, label);
+        let tip = SharedString::from(send.clone());
+        foot = foot.child(match &fx.act {
+            Some(c) => chip(SharedString::from(key.clone()), label).h(px(24. * k)).px(px(8. * k)).text_size(px(12. * k))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(c.hits.track(key)).on_click(crate::msgact::on(&c.me, move |this, window, cx| this.msg_send(send.clone(), window, cx))).into_any_element(),
+            None => chip(SharedString::from(key), label).h(px(24. * k)).px(px(8. * k)).text_size(px(12. * k)).into_any_element(),
+        });
+    }
+    let has_foot = !m.reactions.is_empty() || m.edited || (!m.read_by.is_empty() && !head) || (m.mine && (m.status == "pending" || m.status == "failed")) || !actions.is_empty();
     if has_foot { foot = foot.child(hole(holes)); }
     let group = SharedString::from(format!("row-{}", m.id));
     let older = fx.act.as_ref().is_some_and(|c| c.older);

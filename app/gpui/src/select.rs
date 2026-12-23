@@ -313,7 +313,8 @@ impl Mega {
     }
 
     pub fn copy_message(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(m) = self.win.msgs.iter().find(|m| m.id == id) { if !m.text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(if crate::rich::has_code(&m.rich) { m.text.clone() } else { m.shown().to_string() })); } }
+        // a message with code, or with one of the bot's marks or a checklist, gives what was typed, not what is drawn (rich.rs `has_marks`)
+        if let Some(m) = self.win.msgs.iter().find(|m| m.id == id) { if !m.text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(if crate::rich::has_code(&m.rich) || crate::rich::has_marks(&m.text) { m.text.clone() } else { m.shown().to_string() })); } }
     }
 
     /// Where the menu is drawn: at the click, moved in when it would run out of the list's area.
